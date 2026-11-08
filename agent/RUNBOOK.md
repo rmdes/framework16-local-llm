@@ -110,3 +110,16 @@ with evidence before concluding — a runbook entry is a hypothesis, not a diagn
   PackageKit times out while the rpmdb is still busy. It starts fine on the next request.
 - Fix: `sudo systemctl reset-failed packagekit.service` (or just reboot). Escalate only if it fails with no dnf
   run nearby.
+
+## 12. dnf: `Signature verification failed` … `Import of the key didn't help, wrong key?` (third-party repo)
+- Cause: the vendor rotated its signing SUBKEY; the key file in /etc/pki/rpm-gpg is older than the rotation
+  (seen: warpdotdev, Nov 2026). Treat as possible tampering until proven otherwise.
+- Check (no sudo): `dnf download --repo <repo> <pkg>` into a temp dir, `rpm -Kv <rpm>` → note the key ID;
+  fetch the vendor's published key (its URL, not the repo's gpgkey= file) and `gpg --show-keys
+  --with-subkey-fingerprints` it: the PRIMARY fingerprint must equal the installed one
+  (`rpm -q gpg-pubkey --qf '%{VERSION} %{SUMMARY}\n'`) and the new key ID must be one of its subkeys.
+  Then prove it: `rpmkeys --dbpath <tmp>/db --import key.asc && rpmkeys --dbpath <tmp>/db -Kv <rpm>` → OK.
+- Fix (rick runs it, only after all checks pass): `sudo install -m 644 key.asc /etc/pki/rpm-gpg/<file>`,
+  `sudo rpmkeys --import /etc/pki/rpm-gpg/<file>`, retry the upgrade. Afterwards `Key … is invalid: key is
+  revoked` while removing the old package is harmless.
+- Never: `--nogpgcheck`, `gpgcheck=0`, or importing a key whose primary fingerprint changed — ESCALATE that.
