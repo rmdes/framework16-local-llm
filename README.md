@@ -61,7 +61,6 @@ bin/llama-go --chat               # interactive terminal chat
 bin/llama-go -m 3b --prompt "hi"  # one-shot with the 3B model
 bin/llama-bench-shootout 3b 7b 14b  # re-run the size sweep
 
-bin/llama-vulkan-mode             # temp-swap to Vulkan :8081, restore the :8080 endpoint on exit
 systemctl --user status llama-proxy.socket llama   # :8080 socket; the model starts on first request, stops after 15 min idle
 ```
 
@@ -94,9 +93,8 @@ add to `~/.config/opencode/opencode.json`:
 - Without `--router` the service holds one model (`-m <key>`), and the model id is just a label — llama-server
   serves whatever GGUF it has loaded.
 - `apiKey` is a required-but-ignored placeholder.
-- Not using the router? A second model then needs its own server: `bin/llama-vulkan-mode` runs a Vulkan
-  `coder-7b` on `:8081` (provider `baseURL` `http://127.0.0.1:8081/v1`). It takes the `:8080` endpoint down
-  (8 GB fits only one model at a time) and restores it when you exit. With the router it is not needed.
+- Not using the router? A second model then needs its own server: stop the endpoint
+  (`systemctl --user stop llama-proxy.socket llama.service`) and run `bin/llama-go -m <key> -p 8081`. 8 GB fits one model.
 - **`limit.context` is essential.** Agentic clients inject huge system prompts + tool schemas;
   without a declared context limit, opencode assumes a tiny window and **compaction-loops** even
   on a one-line question. Match it to the server's `-c` (the service runs 32768). Restart opencode
@@ -126,7 +124,6 @@ The benchmark numbers in this repo were measured on exactly those files.
 ```
 setup.sh                 one-shot installer (deps|build|update|model|verify|service|doctor)
 bin/llama-go             daily-driver launcher (backend + model + pinning)
-bin/llama-vulkan-mode    temp-swap to Vulkan on :8081, auto-restore the :8080 endpoint
 bin/llama-bench-shootout ROCm-vs-Vulkan benchmark
 bin/_common.sh           shared config, paths, GPU pinning, model catalog
 config/models.conf       model catalog: measured ngl, pinned commit + sha256 per model

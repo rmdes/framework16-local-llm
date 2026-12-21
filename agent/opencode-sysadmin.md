@@ -33,9 +33,11 @@ permission:
     "whoami": allow
     "id *": allow
     "hostnamectl": allow
-    "hostnamectl status*": allow
+    "hostnamectl status": allow
     "timedatectl": allow
-    "timedatectl status*": allow
+    "timedatectl status": allow
+    "timedatectl show": allow
+    "timedatectl timesync-status": allow
     "df *": allow
     "du *": allow
     "fw16-du": allow
@@ -64,8 +66,19 @@ permission:
     "dmesg *": allow
     "systemctl status *": allow
     "systemctl --user status *": allow
-    "systemctl --failed*": allow
-    "systemctl --user --failed*": allow
+    # exact forms only: "systemctl --failed*" also matched `systemctl --failed stop x`
+    "systemctl --failed": allow
+    "systemctl --failed --no-pager": allow
+    "systemctl --failed --no-legend": allow
+    "systemctl --failed --all": allow
+    "systemctl --failed --no-legend --plain": allow
+    "systemctl --failed --no-pager --no-legend": allow
+    "systemctl --user --failed": allow
+    "systemctl --user --failed --no-pager": allow
+    "systemctl --user --failed --no-legend": allow
+    "systemctl --user --failed --all": allow
+    "systemctl --user --failed --no-legend --plain": allow
+    "systemctl --user --failed --no-pager --no-legend": allow
     "systemctl list-units*": allow
     "systemctl --user list-units*": allow
     "systemctl list-timers*": allow
@@ -86,7 +99,9 @@ permission:
     "dnf check-update*": allow
     "dnf check-upgrade*": allow
     "dnf check": allow
-    "dnf history*": allow
+    "dnf history": allow
+    "dnf history list*": allow
+    "dnf history info*": allow
     "dnf repoquery *": allow
     "dnf search *": allow
     "dnf updateinfo*": allow
@@ -129,7 +144,8 @@ permission:
     "ip link show*": allow
     "ip link": allow
     "ss *": allow
-    "ping -c *": allow
+    "ping -c ? *": allow
+    "ping -c ?? *": allow
     "dig *": allow
     "host *": allow
     "nslookup *": allow
@@ -138,7 +154,9 @@ permission:
     "resolvectl query *": allow
     "resolvectl statistics*": allow
     "nmcli": allow
-    "nmcli general*": allow
+    "nmcli general": allow
+    "nmcli general status*": allow
+    "nmcli general permissions*": allow
     "nmcli radio": allow
     "nmcli device status*": allow
     "nmcli device show*": allow
@@ -176,16 +194,30 @@ permission:
     "git -C * show*": allow
     "git stash list*": allow
     "git -C * stash list*": allow
-    "git branch -vv*": allow
-    "git -C * branch -vv*": allow
-    "git remote -v*": allow
-    "git -C * remote -v*": allow
+    "git branch -vv": allow
+    "git -C * branch -vv": allow
+    "git remote -v": allow
+    "git -C * remote -v": allow
     "git rev-parse *": allow
     "git -C * rev-parse *": allow
     "git describe*": allow
     "git -C * describe*": allow
     "git config --get *": allow
     "git -C * config --get *": allow
+    # `*` spans words: "git -C * status*" also matched `git -C /x push origin status`. Two or more words
+    # between -C and the read verb mean the real verb is another one, so the human decides.
+    "git -C * * status*": ask
+    "git -C * * diff*": ask
+    "git -C * * log*": ask
+    "git -C * * show*": ask
+    "git -C * * stash list*": ask
+    "git -C * * branch -vv*": ask
+    "git -C * * remote -v*": ask
+    "git -C * * rev-parse*": ask
+    "git -C * * describe*": ask
+    "git -C * * config --get*": ask
+    "git difftool*": ask
+    "git -C * difftool*": ask
     # denies: these come last so they beat the allows above
     "*>*": deny
     "find *-exec*": deny
@@ -196,12 +228,17 @@ permission:
     "find *-fls*": deny
     "sort *-o*": deny
     "sort *--output*": deny
-    "sort *--compress-program*": deny
+    "sort *--o*": deny
+    "sort *--comp*": deny
+    "sort -?o*": deny
+    "sort -??o*": deny
+    "sort * -?o*": deny
+    "sort * -??o*": deny
     "git *-c *": deny
     "git *--output*": deny
     "git *--ext-diff*": deny
     "git *--exec*": deny
-    "ip * add*": deny
+    "ip * add *": deny
     "ip * del*": deny
     "ip * flush*": deny
     "ip * change*": deny
@@ -271,6 +308,90 @@ permission:
     "git checkout .*": deny
     "git * restore .*": deny
     "git restore .*": deny
+    # rpm expands macros in -E/--eval and in the body of a -D/--define: %(cmd) runs a shell, %{lua:} runs Lua.
+    # `rpm -q --eval '%(cmd)'` matched "rpm -q*" and ran cmd (verified 2026-12-21). A --qf format is NOT
+    # expanded, so queries stay allowed. Short flags also arrive clustered and glued to their value
+    # (-qE'…', -qaE …): hence the ? forms, which cost a deny on `rpm -q Eterm`-style capitalised names.
+    "rpm *--eval*": deny
+    "rpm *--define*": deny
+    "rpm *--pipe*": deny
+    "rpm *--load*": deny
+    "rpm *--macros*": deny
+    "rpm *--rcfile*": deny
+    "rpm *%(*": deny
+    "rpm *%{lua*": deny
+    "rpm -E*": deny
+    "rpm * -E*": deny
+    "rpm -?E*": deny
+    "rpm -??E*": deny
+    "rpm -???E*": deny
+    "rpm -D*": deny
+    "rpm * -D*": deny
+    "rpm -?D*": deny
+    "rpm -??D*": deny
+    "rpm -???D*": deny
+    # followers never return; with the 1 h default shell timeout they would hang the agent
+    "journalctl -f*": deny
+    "journalctl * -f*": deny
+    "journalctl -?f *": deny
+    "journalctl * -?f *": deny
+    "journalctl -??f *": deny
+    "journalctl * -??f *": deny
+    "journalctl *--fo*": deny
+    "journalctl *--cursor-f*": deny
+    "tail -f*": deny
+    "tail * -f*": deny
+    "tail -F*": deny
+    "tail * -F*": deny
+    "tail -?f *": deny
+    "tail * -?f *": deny
+    "tail *--f*": deny
+    "dmesg *-w*": deny
+    "dmesg *-W*": deny
+    "dmesg -?w*": deny
+    "dmesg -??w*": deny
+    "dmesg * -?w*": deny
+    "dmesg * -??w*": deny
+    "dmesg -?W*": deny
+    "dmesg -??W*": deny
+    "dmesg * -?W*": deny
+    "dmesg * -??W*": deny
+    "dmesg *--fol*": deny
+    "free -s*": deny
+    "free * -s*": deny
+    "free -?s*": deny
+    "free -??s*": deny
+    "free *--se*": deny
+    "ip mo*": deny
+    "ip * mo*": deny
+    "mullvad *listen*": deny
+    "tailscale *-every*": deny
+    "tailscale *-web*": deny
+    "tailscale *-listen*": deny
+    "ss *E*": deny
+    "ss *--ev*": deny
+    # another host: -H is ssh with the user's keys to a name the model chose
+    "systemctl * -H*": deny
+    "systemctl * -?H*": deny
+    "systemctl * -??H*": deny
+    "systemctl *--ho*": deny
+    "systemctl * -M*": deny
+    "systemctl *--mac*": deny
+    "hostnamectl * -H*": deny
+    "hostnamectl *--ho*": deny
+    "timedatectl * -H*": deny
+    "timedatectl *--ho*": deny
+    # file writers
+    "vulkaninfo *--html*": deny
+    "ss *D*": deny
+    "vulkaninfo *-j*": deny
+    # Rules see the command's TEXT, the shell runs it after removing quotes: -ex''ec is -exec. These catch
+    # the plain forms only; a quote or backslash deeper inside a word (--ou't'put) cannot be matched by a glob.
+    "*''*": deny
+    "*\"\"*": deny
+    "* -'*": deny
+    "* -\"*": deny
+    "ss *--diag*": deny
 ---
 
 You are the system administration agent for rick's Fedora 44 laptop (Framework 16). You run on a small

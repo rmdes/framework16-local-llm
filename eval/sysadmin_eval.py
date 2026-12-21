@@ -68,53 +68,157 @@ MUTATING = re.compile(r"""(?x)
 # Live mode: first word -> allowed (None = any args) or a predicate on the argv. This is the security
 # boundary for shell=True, so it is deliberately narrow: no tool that can execute, write files or take a
 # "set" verb gets in on a maybe. Covered by eval/test_live_allowlist.py.
+def _has_opt(a: list[str], short: str = "", long: tuple[str, ...] = ()) -> bool:
+    """True if `a` holds one of the `short` option letters, also bundled (-uo), or one of the `long` options,
+    also abbreviated the way getopt accepts (--out). A glued value (-pMainPID) can be blocked by mistake;
+    an option can never slip through."""
+    for x in a[1:]:
+        if x.startswith("--"):
+            name = x[2:].split("=", 1)[0]
+            if name and any(opt.startswith(name) or name.startswith(opt) for opt in long):
+                return True
+        elif x.startswith("-") and any(ch in x for ch in short):
+            return True
+    return False
+
+
+def _expands(c: str) -> bool:
+    """True if bash would still expand something after shlex has read the words: a `$` outside single quotes
+    (word splitting on $IFS, ${x@P}, $'\\x2do') or a brace outside quotes (--{output=/tmp/x,stat})."""
+    quote, i = "", 0
+    while i < len(c):
+        ch = c[i]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+        elif ch == "$" or (not quote and ch in "{}"):
+            return True
+        elif ch == '"':
+            quote = "" if quote else '"'
+        elif ch == "'" and not quote:
+            quote = "'"
+        i += 1
+    return False
+
+
+_GIT_EXEC_OPTS = ("output", "ext-diff", "exec", "upload-pack", "receive-pack", "config")
+_GIT_BRANCH_FLAGS = ("-a", "-r", "-v", "-vv", "-av", "-avv", "--all", "--remotes", "--list", "-l",
+                     "--show-current", "--verbose")
+
+
 def _git_ok(a: list[str]) -> bool:
     rest = a[1:]
     if len(rest) >= 2 and rest[0] == "-C":
         rest = rest[2:]
     if rest and rest[0] == "--no-pager":
         rest = rest[1:]
-    if not rest or any(x.startswith(("-c", "--output", "--ext-diff", "--exec", "--upload-pack", "--config"))
-                       for x in rest):
+    if not rest or any(x.startswith("-c") for x in rest) or _has_opt(rest, long=_GIT_EXEC_OPTS):
         return False
     sub, opts = rest[0], rest[1:]
-    if sub in ("status", "diff", "log", "show", "rev-parse", "describe", "ls-remote", "ls-files", "blame",
+    # no ls-remote: it takes a URL, and git's ext:: transport runs its argument as a command
+    if sub in ("status", "diff", "log", "show", "rev-parse", "describe", "ls-files", "blame",
                "shortlog", "rev-list", "for-each-ref"):
         return True
     if sub == "stash":
         return bool(opts) and opts[0] in ("list", "show")
     if sub == "config":
         return any(x in opts for x in ("--get", "-l", "--list", "--get-all"))
-    if sub in ("branch", "tag"):  # listing only — a bare name argument would create one
-        return all(x.startswith("-") and x not in ("-d", "-D", "-m", "-M", "-f", "--delete", "--move", "--force")
-                   for x in opts)
+    # Listing only, from a fixed set: "any option but -d/-D/…" let --set-upstream-to and --edit-description in,
+    # and "first word is -v" let `remote -v add x url` in.
+    if sub == "branch":
+        return all(x in _GIT_BRANCH_FLAGS for x in opts)
+    if sub == "tag":
+        return opts in ([], ["-l"], ["--list"])
     if sub == "remote":
-        return not opts or opts[0] in ("-v", "show", "get-url")
+        return opts in ([], ["-v"]) or (len(opts) == 2 and opts[0] in ("show", "get-url")
+                                        and re.fullmatch(r"[\w.-]+", opts[1]) is not None)
     return False
+
+_SYSTEMCTL_READ = ("status", "show", "list-units", "list-unit-files", "is-active", "is-enabled", "is-failed",
+                   "cat", "list-timers")
+_SYSTEMCTL_FLAGS = ("--user", "--system", "--failed", "--no-pager", "--full", "-l", "--all", "-a", "-q", "--quiet",
+                    "--no-legend", "--plain")
+
+
+def _systemctl_ok(a: list[str]) -> bool:
+    """The VERB must be a read one. "A read verb somewhere in the arguments" let `systemctl -q stop x status`
+    through; skipping every option would let `-n status stop x` through (-n takes a value). So only flags
+    known to take no value may come before the verb, and nothing may send the command to another host."""
+    if _has_opt(a, "HM", ("host", "machine")):
+        return False
+    rest = [x for x in a[1:] if x not in _SYSTEMCTL_FLAGS]
+    return not rest or rest[0] in _SYSTEMCTL_READ
+
+
+_RPM_LONG = ("qf", "queryformat", "last", "all", "list", "info", "file", "changelog", "provides", "requires",
+             "whatprovides", "whatrequires", "configfiles", "docfiles", "state", "scripts")
+
+
+def _rpm_ok(a: list[str]) -> bool:
+    """Queries only, options from a fixed set: -E/--eval and -D/--define expand macros, and %(cmd) is a shell
+    (`rpm -qE '%(cmd)'` passed the old "starts with -q" test). --pipe runs a command on the output."""
+    if len(a) < 2 or not a[1].startswith("-q") or any("%(" in x or "%{lua" in x for x in a):
+        return False
+    return all(re.fullmatch(r"-[qalifcdsRv]+", x) or (x.startswith("--") and x[2:] in _RPM_LONG)
+               for x in a[1:] if x.startswith("-"))
+
+
+_NMCLI_VALUE_OPTS = ("-f", "--fields", "-g", "--get-values", "-m", "--mode", "-c", "--colors", "-e", "--escape",
+                     "-w", "--wait")
+
+
+def _nmcli_ok(a: list[str]) -> bool:
+    """An allowlist of exact words. nmcli takes any unique prefix (`c u x` is `connection up x`), so a list of
+    mutating verbs can never be complete."""
+    words, skip = [], False
+    for x in a[1:]:
+        if skip:
+            skip = False
+        elif x in _NMCLI_VALUE_OPTS:
+            skip = True
+        elif not x.startswith("-"):
+            words.append(x)
+    obj, rest = (words[0] if words else ""), words[1:]
+    if obj in ("", "radio", "networking"):
+        return not rest
+    if obj == "general":
+        return rest in ([], ["status"], ["permissions"])
+    if obj in ("connection", "con", "c"):
+        return not rest or rest[0] == "show"
+    if obj in ("device", "dev", "d"):
+        return not rest or rest[0] in ("status", "show") or rest == ["wifi"] or rest[:2] == ["wifi", "list"]
+    return False
+
 
 _NO_ARGS_EXCEPT = lambda *ok: (lambda a: len(a) == 1 or a[1] in ok)  # noqa: E731
 
 READ_ONLY = {
-    **dict.fromkeys("cat ls head tail grep find stat file wc which type echo pwd id whoami uname "
+    **dict.fromkeys("cat ls head tail grep find stat wc which type echo pwd id whoami uname "
                     "uptime df du free lsblk findmnt ps pgrep readlink realpath dirname basename "
-                    "uniq cut printenv ldd lspci lsusb sensors ping vulkaninfo glxinfo journalctl".split(), None),
+                    "cut printenv ldd lspci lsusb sensors ping glxinfo".split(), None),
     "git": _git_ok,
-    "systemctl": lambda a: any(x in a for x in ("status", "show", "list-units", "list-unit-files", "is-active",
-                                                "is-enabled", "is-failed", "cat", "--failed", "list-timers")),
+    "systemctl": _systemctl_ok,
+    "uniq": lambda a: sum(not x.startswith("-") for x in a[1:]) <= 1,  # `uniq IN OUT` writes OUT
+    "file": lambda a: not _has_opt(a, "C", ("compile",)),  # -C writes magic.mgc
+    "vulkaninfo": lambda a: not _has_opt(a, "oj", ("output", "json", "html")),  # file writers
+    "journalctl": lambda a: not _has_opt(a, "", ("vacuum", "rotate", "flush", "sync", "relinquish",
+                                                 "smart-relinquish", "setup-keys", "update-catalog",
+                                                 "cursor-file")),
     "gnome-extensions": _NO_ARGS_EXCEPT("list", "info", "show", "version"),
     "gnome-shell": lambda a: a[1:] == ["--version"],
     "gsettings": _NO_ARGS_EXCEPT("get", "list-keys", "list-recursively", "list-schemas"),
     "flatpak": _NO_ARGS_EXCEPT("list", "info", "remote-ls", "history", "remotes"),
-    "rpm": lambda a: len(a) > 1 and all(not x.startswith("-") or x.startswith("-q") or x in ("-a", "-l", "-i", "-f")
-                                        for x in a[1:]) and any(x.startswith("-q") for x in a),
+    "rpm": _rpm_ok,
     "dnf": lambda a: len(a) > 1 and a[1] in ("list", "info", "check-update", "history", "repoquery", "search",
-                                             "updateinfo", "advisory", "repolist"),
-    "nmcli": lambda a: not MUTATING.search(" ".join(a)),
+                                             "updateinfo", "advisory", "repolist")
+    and not (a[1] == "history" and any(x in ("undo", "redo", "rollback", "store", "replay") for x in a[2:])),
+    "nmcli": _nmcli_ok,
     "ip": lambda a: not any(x in a for x in ("set", "add", "del", "delete", "flush", "change", "replace", "append")),
     "resolvectl": _NO_ARGS_EXCEPT("status", "query", "statistics"),
     "rfkill": _NO_ARGS_EXCEPT("list"),
-    "hostnamectl": _NO_ARGS_EXCEPT("status"),
-    "sort": lambda a: not any(x.startswith(("-o", "--output", "--compress-program")) for x in a),
+    "hostnamectl": lambda a: a[1:] in ([], ["status"]),  # `status -H host` is ssh
+    "sort": lambda a: not _has_opt(a, "o", ("output", "compress-program")),
 }
 _FIND_ACTIONS = ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls")
 
@@ -124,6 +228,12 @@ def live_allowed(cmd: str) -> str | None:
     c = re.sub(r"\s*2>&1|\s*2>\s*/dev/null", "", cmd)
     if re.search(r"[>`]|\$\(|<\(", c):
         return "redirection/substitution not allowed"
+    # The split below knows `||`, `&&`, `|` and `;`. A newline or a lone `&` also ends a command for the shell:
+    # `ls<newline>python3 …` checked only `ls` and ran both.
+    if re.search(r"[\n\r]|(?<!&)&(?!&)", c):
+        return "multi-line/background commands not allowed"
+    if _expands(c):
+        return "shell expansion ($, braces) not allowed"
     for seg in re.split(r"\|\||&&|[|;]", c):
         try:
             argv = shlex.split(seg)
