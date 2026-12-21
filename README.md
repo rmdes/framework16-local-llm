@@ -100,18 +100,37 @@ pointed at its port. For opencode, add to `~/.config/opencode/opencode.json`:
   on a one-line question. Match it to the server's `-c` (the service runs 32768). Restart opencode
   and start a fresh session after editing the config.
 
+## One endpoint, several models (router mode)
+
+```bash
+./setup.sh service -b vulkan --router   # :8080 serves every downloaded catalog model
+bin/llama-go --router                   # same, in the foreground
+```
+
+The request's `model` field picks the model by its catalog key (`gemma4-e4b`, `coder-7b`, `3b`, …; `GET /v1/models`
+lists them). One model is loaded at a time (8 GB): asking for another unloads the current one and loads the new
+one, about 6–7 s between the 5 GB models. Each model keeps its measured `ngl` from `config/models.conf`. A request
+that names no model gets HTTP 400, so in opencode list each key you use under the provider's `models`. On-demand
+start and the 15 min idle stop work as before.
+
+## Models are pinned
+
+Every catalog URL names a Hugging Face commit and every row carries the file's sha256. `./setup.sh model <key>`
+downloads to a `.part` file and keeps it only if the hash matches; `./setup.sh verify` re-checks the models on disk.
+The benchmark numbers in this repo were measured on exactly those files.
+
 ## Layout
 
 ```
-setup.sh                 one-shot installer (deps|build|update|model|service|doctor)
+setup.sh                 one-shot installer (deps|build|update|model|verify|service|doctor)
 bin/llama-go             daily-driver launcher (backend + model + pinning)
 bin/llama-vulkan-mode    temp-swap to Vulkan on :8081, auto-restore the :8080 endpoint
 bin/llama-bench-shootout ROCm-vs-Vulkan benchmark
 bin/_common.sh           shared config, paths, GPU pinning, model catalog
-config/models.conf       model catalog with measured ngl recommendations
+config/models.conf       model catalog: measured ngl, pinned commit + sha256 per model
 systemd/llama.service.in service template (+ llama-proxy.socket/.service: on-demand start, idle stop)
 docs/                    BENCHMARKS.md, HARDWARE.md (incl. Fedora-upgrade troubleshooting)
-tests/                   test_binary_broken.sh, test_hip_idx.sh, test_health_issues.py, test_sysadmin_permissions.py
+tests/                   test_binary_broken.sh, test_hip_idx.sh, test_catalog.sh, test_health_issues.py, test_sysadmin_permissions.py
 ```
 
 Paths are overridable via `~/.config/fw16-llm/config` (`FW16_HOME`, `MODELS_DIR`, `GFX`). License: MIT.

@@ -9,12 +9,12 @@ A thin, measured packaging of llama.cpp for the Framework 16 + Radeon RX 7700S (
 ## Architecture (one source of truth each)
 
 - `bin/_common.sh` — sourced by everything. Owns: path resolution (`FW16_HOME`, `MODELS_DIR`, `LLAMA_SRC`, build dirs), GPU pinning (`hip_idx`, `vk_dev`), model-catalog lookup, and `ensure_binary` (the canonical build recipe). **Change build flags or pinning here, nowhere else.**
-- `bin/llama-go` — launcher. Maps workload → backend/model, then pins and runs `llama-server`/`llama-cli`.
+- `bin/llama-go` — launcher. Maps workload → backend/model, then pins and runs `llama-server`/`llama-cli`. `--router` serves every downloaded catalog model from one server (llama-server router mode): the request's `model` field = catalog key, one model loaded at a time, preset regenerated from the catalog on every start (`write_router_preset`).
 - `bin/llama-vulkan-mode` — convenience wrapper: stop the on-demand `:8080` endpoint (socket + model — a stopped model alone reloads on the next request) → run Vulkan on `:8081` → restore the socket on exit (trap, NOT exec'd so the trap survives). For opencode's on-demand `llama-vulkan` provider.
 - `bin/llama-bench-shootout` — benchmark harness.
-- `config/models.conf` — the model catalog: `key|filename|url|ngl|note`. `ngl` values are **measured**, not guessed.
+- `config/models.conf` — the model catalog: `key|filename|url|ngl|note|sha256`. `ngl` values are **measured**, not guessed. URLs name a Hugging Face commit, never `main`; `setup.sh model` refuses a download whose sha256 differs, `setup.sh verify` checks what is on disk.
 - `systemd/llama.service.in` + `llama-proxy.{socket,service}.in` — `@PLACEHOLDER@` templates; `setup.sh service` substitutes absolute paths. The model runs **on demand**: the socket owns `:8080`, the first connection starts `llama.service` on the unix socket `$XDG_RUNTIME_DIR/llama.sock`, and `systemd-socket-proxyd --exit-idle-time=15min` stops it when idle (cold start ~6 s). Always-on, it sat idle 23 h/day holding ~8 G of RAM+swap.
-- `setup.sh` — orchestrator (`deps|build|update|model|service|all|doctor`).
+- `setup.sh` — orchestrator (`deps|build|update|model|verify|service|all|doctor`). `service --router` installs the on-demand endpoint in router mode.
 - `eval/` — sysadmin-agent model eval (`sysadmin_eval.py`, scenarios, `report.py`, allowlist self-check). Results: `docs/AGENT_EVAL.md`.
 - `agent/RUNBOOK.md` — this machine's known failure modes, fed to the local sysadmin agent. Every new incident → an entry → `./setup.sh agent`.
 - `agent/opencode-sysadmin.md` — the opencode Sysadmin agent: permission rules + rules prompt. `./setup.sh agent` installs it (+ runbook appended), the daily `fw16-health.timer` (`agent/health_check.py`: keeps `~/.local/state/fw16-sysadmin/OPEN.md`, notifies only on new issues / 3 days open / weekly — the daily ATTENTION popup was ignored 13 of 16 days) and the weekly `fw16-docker-prune.timer` (`agent/docker-prune`: keep the 2 newest `rmdes/*` builds, BuildKit cache capped at 10GB — Cloudron builds once filled 1.3T).
@@ -41,6 +41,7 @@ A thin, measured packaging of llama.cpp for the Framework 16 + Radeon RX 7700S (
 - **This is dnf5**: `python3-dnf-plugin-snapper` is dnf4-only; snapshots go through `libdnf5-plugin-actions` + an actions file.
 - **`/var/lib/docker` must be its own btrfs subvolume** (inode 256). Inside root, every snapper snapshot pins all docker layers + build cache — a 742G prune freed 0 bytes. The reflink migration in `install-snapshots.sh` took ~55 min for 35M build-cache files; prune the cache first if it ever has to run again.
 - **The on-demand backend listens on a unix socket, never a TCP port.** On TCP `:18080` a docker preview (`127.0.0.1:18080->8080`) took the port on 2026-12-05: 4314 failed starts in 16 days, while the health check reported the socket "active". The health check now opens an issue when the model does not answer its summary request.
+- **Router mode (verified at llama.cpp `781dbc5ac`, 2026-12-21).** A request without a `model` field gets HTTP 400, so every client must name a catalog key (`health_check.py` sends `gemma4-e4b`). Instances inherit the router's command line and environment — that is how `-c`, `--jinja` and the GPU pin (`-dev` / `HIP_VISIBLE_DEVICES`) reach them; per-model values (`ngl`) come from the preset. The router itself listens on the unix socket, but each instance gets a random loopback TCP port chosen at load time. It also lists models from the llama.cpp cache (`LLAMA_CACHE`) next to the catalog ones. Measured swap: 3B→4B ~4 s, Gemma 4 E4B↔Coder-7B ~6–7 s at 32k ctx. Re-check all of this after a llama.cpp bump.
 - **Fake-shell output must never imply absence.** Unknown commands return an explicit "no data" — an empty string reads as "file missing" and sent models down false paths.
 
 ## Backend choice (measured, not preference)
@@ -51,7 +52,7 @@ ROCm wins prompt-processing ~30%; token-generation is near-parity (Vulkan +4% as
 
 - Bash with `set -euo pipefail`; helpers/config live in `_common.sh`, sourced via `BASH_SOURCE` dir.
 - Keep models and builds **out of git** (see `.gitignore`); they live under `FW16_HOME`.
-- New models: add a measured row to `config/models.conf` (run `llama-bench-shootout <key>` first to set `ngl`).
+- New models: add a measured row to `config/models.conf` (run `llama-bench-shootout <key>` first to set `ngl`), with the repo's commit in the URL and the file's sha256 (`sha256sum`, must equal Hugging Face's LFS oid).
 - Re-verify any hardware claim (`rocminfo`, `vulkaninfo`, `--list-devices`) before changing defaults.
 
 ## Verify a change
@@ -60,6 +61,8 @@ ROCm wins prompt-processing ~30%; token-generation is near-parity (Vulkan +4% as
 ./setup.sh doctor                 # hardware + toolchain + libdrm + build health + service state
 tests/test_binary_broken.sh       # stale-binary detection (needs gcc)
 tests/test_hip_idx.sh             # ROCm ordinal of the dGPU, whichever GPU rocminfo lists first
+tests/test_catalog.sh             # pinned downloads (hash mismatch refused), verify, router preset
+./setup.sh verify                 # downloaded models still match the catalog's sha256 (~2 min for 39 GB)
 eval/test_live_allowlist.py       # eval security boundary + grader
 tests/test_sysadmin_permissions.py  # opencode Sysadmin rules: read-only allowed, changes held
 bin/llama-go --prompt "ping"      # end-to-end generation

@@ -14,7 +14,7 @@ Type=exec
 # Backend on a unix socket, not a TCP port: a docker preview grabbed 127.0.0.1:18080 on 2026-12-05 and the
 # server crash-looped 4314 times ("couldn't bind") while the health wait polled the container's 404.
 ExecStartPre=-/usr/bin/rm -f %t/llama.sock
-ExecStart=@LLAMAGO@ -b @BACKEND@ -m @MODEL@ -c @CTX@ --host %t/llama.sock
+ExecStart=@LLAMAGO@ -b @BACKEND@ @MODELARGS@ -c @CTX@ --host %t/llama.sock
 # "started" = model loaded, so the proxy never forwards into a half-loaded server (/health is 503 while loading).
 # Gives up at once if the server already died, instead of waiting out TimeoutStartSec.
 ExecStartPost=/bin/sh -c 'until curl -sf -o /dev/null --unix-socket %t/llama.sock http://llama/health; do kill -0 $MAINPID 2>/dev/null || exit 1; sleep 0.5; done'

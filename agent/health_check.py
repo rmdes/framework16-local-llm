@@ -19,6 +19,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STATE = Path.home() / ".local/state/fw16-sysadmin"
 API = "http://127.0.0.1:8080/v1/chat/completions"
+MODEL = "gemma4-e4b"  # catalog key of the agent's model: a router endpoint (setup.sh service --router) refuses a
+#                       request that names none (HTTP 400); a single-model endpoint ignores the field
 
 CHECKS = [  # (title, command) — every one read-only
     ("Failed system units", "systemctl --failed --no-legend --plain"),
@@ -50,7 +52,7 @@ def run(cmd: str) -> str:
 
 
 def summarise(facts: str) -> str | None:
-    body = {"messages": [{"role": "system", "content": PROMPT + "\n\n" + (HERE / "RUNBOOK.md").read_text()},
+    body = {"model": MODEL, "messages": [{"role": "system", "content": PROMPT + "\n\n" + (HERE / "RUNBOOK.md").read_text()},
                          {"role": "user", "content": facts}],
             "temperature": 0.3, "max_tokens": 3000, "chat_template_kwargs": {"enable_thinking": True}}
     req = urllib.request.Request(API, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})

@@ -4,8 +4,10 @@
 #   ./setup.sh deps              install ROCm + Vulkan + build dependencies (needs sudo)
 #   ./setup.sh build [backend]   clone llama.cpp + build rocm and/or vulkan (default both)
 #   ./setup.sh update            pull latest llama.cpp + clean-rebuild both backends (+ restart service)
-#   ./setup.sh model <key>       download a catalog model (3b|7b|coder-7b|14b)
-#   ./setup.sh service [opts]    install + enable the systemd --user service
+#   ./setup.sh model <key>       download a catalog model (3b|7b|coder-7b|14b), pinned commit + sha256
+#   ./setup.sh verify            check every downloaded catalog model against its pinned sha256
+#   ./setup.sh service [opts]    install + enable the systemd --user service (-b -m -c -p, or --router
+#                                for every downloaded model behind one endpoint, picked by name)
 #   ./setup.sh agent             install the opencode Sysadmin agent (agent/opencode-sysadmin.md + RUNBOOK.md)
 #   ./setup.sh all               deps -> build -> model coder-7b -> service   (one-shot)
 #   ./setup.sh doctor            verify hardware + toolchain
@@ -66,20 +68,47 @@ cmd_model(){
   rec="$(catalog_lookup "$key")" || die "unknown model key '$key'"
   fn="${rec%%|*}"; url="$(echo "$rec" | cut -d'|' -f2)"
   mkdir -p "$MODELS_DIR"
-  if [ -f "$MODELS_DIR/$fn" ]; then say "$fn already present"; return; fi
+  if [ -f "$MODELS_DIR/$fn" ]; then say "$fn already present (check it: ./setup.sh verify)"; return; fi
   say "downloading $fn"
-  curl -fL --retry 3 -o "$MODELS_DIR/$fn" "$url"
+  # To a .part file, renamed only once the hash matches: a truncated or changed upload never becomes a model.
+  local part="$MODELS_DIR/$fn.part" rc=0
+  curl -fL --retry 3 -C - -o "$part" "$url"
+  verify_model "$key" "$part" || rc=$?
+  case "$rc" in
+    0) say "sha256 ok";;
+    2) say "WARNING: no sha256 pinned for '$key' in the catalog — not verified";;
+    *) rm -f "$part"; die "sha256 mismatch for $fn — not the file the catalog pins; download removed";;
+  esac
+  mv "$part" "$MODELS_DIR/$fn"
+}
+
+# ---- verify downloaded models ---------------------------------------------
+cmd_verify(){
+  local key fn rest rc bad=0
+  while IFS='|' read -r key fn rest; do
+    case "$key" in ''|\#*) continue;; esac
+    [ -f "$MODELS_DIR/$fn" ] || continue
+    rc=0; verify_model "$key" "$MODELS_DIR/$fn" || rc=$?
+    case "$rc" in 0) echo "ok        $key  $fn";; 2) echo "unpinned  $key  $fn";; *) echo "MISMATCH  $key  $fn"; bad=1;; esac
+  done < "$CATALOG"
+  return "$bad"
 }
 
 # ---- systemd --user service -------------------------------------------------
 cmd_service(){
-  local BACKEND=rocm MODEL=coder-7b CTX=32768 PORT=8080   # 32k: agentic clients (opencode) need headroom or they compaction-loop
+  local BACKEND=rocm MODEL=coder-7b CTX=32768 PORT=8080 ROUTER=0   # 32k: agentic clients (opencode) need headroom or they compaction-loop
   while [ $# -gt 0 ]; do case "$1" in
     -b) BACKEND="$2"; shift 2;; -m) MODEL="$2"; shift 2;;
-    -c) CTX="$2"; shift 2;; -p) PORT="$2"; shift 2;; *) shift;;
+    -c) CTX="$2"; shift 2;; -p) PORT="$2"; shift 2;; --router) ROUTER=1; shift;; *) shift;;
   esac; done
   [ -x "$(build_dir "$BACKEND")/bin/llama-server" ] || die "build $BACKEND first: ./setup.sh build $BACKEND"
-  [ -f "$(model_path "$MODEL")" ] || die "model $MODEL not downloaded: ./setup.sh model $MODEL"
+  local MODELARGS="-m $MODEL"
+  if [ "$ROUTER" = 1 ]; then   # every downloaded catalog model; the request's "model" field picks one
+    MODELARGS="--router"; MODEL="router: every downloaded catalog model"
+    write_router_preset /dev/null   # dies when nothing is downloaded
+  else
+    [ -f "$(model_path "$MODEL")" ] || die "model $MODEL not downloaded: ./setup.sh model $MODEL"
+  fi
   local unitdir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" u; mkdir -p "$unitdir"
   # On demand: llama-proxy.socket owns :PORT, the first connection starts llama.service on PORT+10000,
   # and the proxy exits after IDLE without a connection, which stops the model (StopWhenUnneeded).
@@ -87,7 +116,7 @@ cmd_service(){
   say "installing on-demand llama.service ($BACKEND, $MODEL, ctx=$CTX) behind :$PORT, idle stop after $IDLE"
   systemctl --user disable --now llama.service 2>/dev/null || true   # was always-on (WantedBy=default.target)
   for u in llama.service llama-proxy.socket llama-proxy.service; do
-    sed -e "s|@LLAMAGO@|$REPO_DIR/bin/llama-go|g" -e "s|@BACKEND@|$BACKEND|g" -e "s|@MODEL@|$MODEL|g" \
+    sed -e "s|@LLAMAGO@|$REPO_DIR/bin/llama-go|g" -e "s|@BACKEND@|$BACKEND|g" -e "s|@MODELARGS@|$MODELARGS|g" \
         -e "s|@CTX@|$CTX|g" -e "s|@PORT@|$PORT|g" -e "s|@IDLE@|$IDLE|g" \
         "$REPO_DIR/systemd/$u.in" > "$unitdir/$u"
   done
@@ -198,9 +227,10 @@ case "${1:-all}" in
   build)   shift; cmd_build "${1:-both}";;
   update)  cmd_update;;
   model)   shift; cmd_model "$@";;
+  verify)  cmd_verify;;
   service) shift; cmd_service "$@";;
   agent)   cmd_agent;;
   doctor)  cmd_doctor;;
   all)     cmd_deps; cmd_build both; cmd_model coder-7b; cmd_service;;
-  *) die "unknown subcommand '$1' (deps|build|update|model|service|agent|all|doctor)";;
+  *) die "unknown subcommand '$1' (deps|build|update|model|verify|service|agent|all|doctor)";;
 esac

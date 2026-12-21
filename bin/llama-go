@@ -8,6 +8,8 @@
 #   llama-go --chat               # interactive terminal chat
 #   llama-go --prompt "explain X" # one-shot generation, prints and exits
 #   llama-go -m 3b --chat         # use a catalog model (3b|7b|14b) or a .gguf path
+#   llama-go --router             # one server, every downloaded catalog model: the request's "model"
+#                                 # (a catalog key) picks it; one loaded at a time (8 GB)
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_common.sh"
 
@@ -23,17 +25,21 @@ while [ $# -gt 0 ]; do case "$1" in
   -ngl)         NGL="$2"; shift 2;;
   --chat)       MODE="chat"; shift;;
   --prompt)     MODE="prompt"; PROMPT="$2"; shift 2;;
-  -h|--help)    sed -n '2,13p' "$0"; exit 0;;
+  --router)     MODE="router"; shift;;
+  -h|--help)    sed -n '2,12p' "$0"; exit 0;;
   *) die "unknown arg: $1";;
 esac; done
 
 case "$BACKEND" in vulkan|rocm) ;; *) die "backend must be vulkan|rocm";; esac
-MODEL="$(model_path "$MODEL_KEY")"; [ -f "$MODEL" ] || die "model not found: $MODEL (run: setup.sh model $MODEL_KEY)"
-[ -z "$NGL" ] && NGL="$(model_ngl "$MODEL_KEY")"          # catalog default (99 full, 44 for 14b…)
+if [ "$MODE" != router ]; then
+  MODEL="$(model_path "$MODEL_KEY")"; [ -f "$MODEL" ] || die "model not found: $MODEL (run: setup.sh model $MODEL_KEY)"
+  [ -z "$NGL" ] && NGL="$(model_ngl "$MODEL_KEY")"        # catalog default (99 full, 44 for 14b…)
+fi
 [ -z "$CTX" ] && { [ "$BACKEND" = rocm ] && CTX=32768 || CTX=8192; }
 BDIR="$(build_dir "$BACKEND")"
 
-TOOL="llama-server"; [ "$MODE" = server ] || TOOL="llama-cli"
+URL="http://$HOST:$PORT"; case "$HOST" in *.sock) URL="unix:$HOST";; esac
+TOOL="llama-cli"; case "$MODE" in server|router) TOOL="llama-server";; esac
 ensure_binary "$BACKEND" "$TOOL"
 
 # device-pinning preamble per backend
@@ -45,8 +51,16 @@ pin_run(){  # $@ = full binary + args
   fi
 }
 
-if [ "$MODE" = server ]; then
-  say "$BACKEND llama-server  model=$MODEL_KEY  ngl=$NGL  ctx=$CTX  http://$HOST:$PORT  (OpenAI API /v1)"
+if [ "$MODE" = router ]; then
+  # Regenerated on every start, so the catalog stays the one source of truth. --models-max 1: the 8 GB
+  # card fits one model, the router unloads the previous one on a switch (measured: ~4 s to swap 3B -> 4B).
+  # Instances inherit this command line and environment, which is how -c, --jinja and the GPU pin reach them.
+  PRESET="$FW16_HOME/router-preset.ini"; write_router_preset "$PRESET"
+  say "$BACKEND llama-server router  models: $(grep -c '^\[' "$PRESET")  ctx=$CTX  $URL  (\"model\" = catalog key)"
+  pin_run "$BDIR/bin/llama-server" --models-preset "$PRESET" --models-max "${LLAMA_ARG_MODELS_MAX:-1}" \
+    -c "$CTX" --host "$HOST" --port "$PORT" --jinja
+elif [ "$MODE" = server ]; then
+  say "$BACKEND llama-server  model=$MODEL_KEY  ngl=$NGL  ctx=$CTX  $URL  (OpenAI API /v1)"
   pin_run "$BDIR/bin/llama-server" -m "$MODEL" -ngl "$NGL" -c "$CTX" --host "$HOST" --port "$PORT" --jinja
 else
   args=(-m "$MODEL" -ngl "$NGL" -c "$CTX")
