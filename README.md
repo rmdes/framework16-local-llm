@@ -68,33 +68,35 @@ systemctl --user status llama-proxy.socket llama   # :8080 socket; the model sta
 ## Use from opencode (or any OpenAI-compatible client)
 
 The server speaks the OpenAI API at `/v1`, so any compatible client works (opencode,
-Open WebUI, the `openai` SDKs, Continue, …). Register both backends as providers, each
-pointed at its port. For opencode, add to `~/.config/opencode/opencode.json`:
+Open WebUI, the `openai` SDKs, Continue, …). With the service in router mode
+(`./setup.sh service -b vulkan --router`, see below) one provider covers every model. For opencode,
+add to `~/.config/opencode/opencode.json`:
 
 ```jsonc
 {
   "provider": {
-    "llama-rocm": {
+    "llama-local": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "llama.cpp ROCm (RX 7700S · long-context)",
+      "name": "llama.cpp (RX 7700S · :8080, on demand)",
       "options": { "baseURL": "http://127.0.0.1:8080/v1", "apiKey": "local" },
-      "models": { "qwen2.5-7b": { "name": "Qwen2.5-7B · ROCm :8080 (on demand)", "limit": { "context": 32768, "output": 4096 } } }
-    },
-    "llama-vulkan": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "llama.cpp Vulkan (RX 7700S · fast chat)",
-      "options": { "baseURL": "http://127.0.0.1:8081/v1", "apiKey": "local" },
-      "models": { "qwen2.5-7b": { "name": "Qwen2.5-7B · Vulkan :8081 (on-demand)", "limit": { "context": 32768, "output": 4096 } } }
+      "models": {
+        "gemma4-e4b": { "name": "Gemma 4 E4B · sysadmin agent", "limit": { "context": 32768, "output": 8192 } },
+        "coder-7b":   { "name": "Qwen2.5-Coder-7B",             "limit": { "context": 32768, "output": 4096 } }
+      }
     }
   }
 }
 ```
 
-- `llama-rocm` (`:8080`) is the systemd service — socket-activated, the model loads on the first request (~6 s) and stops after 15 min idle.
-- `llama-vulkan` (`:8081`) is on-demand: run `bin/llama-vulkan-mode` first. It takes the `:8080` endpoint down
-  (8 GB fits only one model at a time) and restores it when you exit.
-- The `model` id is just a label — llama-server serves whatever GGUF it has loaded; `apiKey`
-  is a required-but-ignored placeholder.
+- `:8080` is the systemd service — socket-activated, the model loads on the first request (~6 s) and stops after 15 min idle.
+- **In router mode the model id is the catalog key** (`config/models.conf`) and it selects the model: list every
+  key you want to use, spelled exactly. Switching between two of them costs one model swap (~6–7 s).
+- Without `--router` the service holds one model (`-m <key>`), and the model id is just a label — llama-server
+  serves whatever GGUF it has loaded.
+- `apiKey` is a required-but-ignored placeholder.
+- Not using the router? A second model then needs its own server: `bin/llama-vulkan-mode` runs a Vulkan
+  `coder-7b` on `:8081` (provider `baseURL` `http://127.0.0.1:8081/v1`). It takes the `:8080` endpoint down
+  (8 GB fits only one model at a time) and restores it when you exit. With the router it is not needed.
 - **`limit.context` is essential.** Agentic clients inject huge system prompts + tool schemas;
   without a declared context limit, opencode assumes a tiny window and **compaction-loops** even
   on a one-line question. Match it to the server's `-c` (the service runs 32768). Restart opencode
