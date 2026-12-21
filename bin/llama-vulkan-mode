@@ -1,29 +1,33 @@
 #!/usr/bin/env bash
-# llama-vulkan-mode — temporarily swap the GPU to the Vulkan backend.
+# llama-vulkan-mode — temporarily hand the GPU to a foreground Vulkan server on :8081.
 #
-# The 8 GB dGPU fits only one 7B at a time, so the always-on ROCm service and a
-# Vulkan server can't coexist. This stops the ROCm service, runs Vulkan in the
-# foreground on :8081, and ALWAYS restarts the ROCm service when you exit (Ctrl-C).
+# The 8 GB dGPU fits only one model at a time. The :8080 endpoint is on demand, so stopping
+# llama.service alone is not enough: the next request to :8080 would load its model again next
+# to this one. This takes the endpoint down (socket + model), runs Vulkan in the foreground,
+# and ALWAYS brings the endpoint back when you exit (Ctrl-C).
 #
-#   llama-vulkan-mode               # Vulkan 7B on :8081
+#   llama-vulkan-mode               # Vulkan coder-7b on :8081
 #   llama-vulkan-mode -m 3b -p 8082 # extra args pass through to llama-go
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SERVICE="${SERVICE:-llama}"
+SOCKET="${SOCKET:-llama-proxy.socket}"
+SERVICE="${SERVICE:-llama.service}"
 
+WAS="$(systemctl --user is-active "$SOCKET" 2>/dev/null || true)"   # only bring back what was up
 _restored=0
 restore(){ [ "$_restored" = 1 ] && return; _restored=1
-  echo; echo "==> restoring ROCm service ($SERVICE)…"
-  systemctl --user start "$SERVICE" 2>/dev/null || true
+  [ "$WAS" = active ] || return 0
+  echo; echo "==> restoring the :8080 endpoint ($SOCKET)…"
+  systemctl --user start "$SOCKET" 2>/dev/null || true   # the model itself loads on the next request
 }
 trap restore INT TERM EXIT
 
-echo "==> stopping ROCm service ($SERVICE) to free VRAM…"
-systemctl --user stop "$SERVICE" 2>/dev/null || true
+echo "==> stopping the :8080 endpoint ($SOCKET, $SERVICE) to free VRAM…"
+systemctl --user stop "$SOCKET" "$SERVICE" 2>/dev/null || true
 
-echo "==> starting Vulkan server on :8081 @ 32k ctx (Ctrl-C to stop and return to ROCm)…"
+echo "==> starting Vulkan server on :8081 @ 32k ctx (Ctrl-C to stop and restore :8080)…"
 # 32k context matches the opencode `limit.context`; agentic clients inject huge
 # system prompts + tool schemas, so the 8k default compaction-loops. -c is first
 # so a user-supplied -c in "$@" still wins.
-# NOT exec'd, so the trap survives to restore the service on exit.
+# NOT exec'd, so the trap survives to restore the endpoint on exit.
 "$HERE/llama-go" -b vulkan -p 8081 -m coder-7b -c 32768 "$@"

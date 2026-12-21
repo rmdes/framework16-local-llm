@@ -47,7 +47,9 @@ model_ngl(){ local rec; rec="$(catalog_lookup "$1")" && { rec="${rec#*|}"; rec="
 
 # ROCm: HIP ordinal of the discrete GPU (its position among gfx agents in rocminfo)
 hip_idx(){
-  local i; i="$(rocminfo 2>/dev/null | grep -oE 'gfx[0-9]+' | grep -n "^${GFX}$" | head -1 | cut -d: -f1)"
+  # Agent-level "Name: gfxNNNN" lines only: each GPU's ISA list repeats its name twice more
+  # (amdgcn-amd-amdhsa--gfx1102, --gfx11-generic), which tripled the ordinal of every GPU but the first.
+  local i; i="$(rocminfo 2>/dev/null | grep -E '^[[:space:]]*Name:[[:space:]]+gfx[0-9]+[[:space:]]*$' | grep -oE 'gfx[0-9]+' | grep -n "^${GFX}$" | head -1 | cut -d: -f1)"
   [ -n "$i" ] && echo $((i-1)) || echo 0
 }
 # Vulkan: device id (VulkanN) of the discrete GPU, matched by NAVI33; falls back to highest index

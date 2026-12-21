@@ -61,7 +61,7 @@ bin/llama-go --chat               # interactive terminal chat
 bin/llama-go -m 3b --prompt "hi"  # one-shot with the 3B model
 bin/llama-bench-shootout 3b 7b 14b  # re-run the size sweep
 
-bin/llama-vulkan-mode             # temp-swap to Vulkan :8081, restore ROCm service on exit
+bin/llama-vulkan-mode             # temp-swap to Vulkan :8081, restore the :8080 endpoint on exit
 systemctl --user status llama-proxy.socket llama   # :8080 socket; the model starts on first request, stops after 15 min idle
 ```
 
@@ -91,8 +91,8 @@ pointed at its port. For opencode, add to `~/.config/opencode/opencode.json`:
 ```
 
 - `llama-rocm` (`:8080`) is the systemd service — socket-activated, the model loads on the first request (~6 s) and stops after 15 min idle.
-- `llama-vulkan` (`:8081`) is on-demand: run `bin/llama-vulkan-mode` first. It frees the GPU
-  from ROCm (8 GB fits only one 7B at a time) and restores the service when you exit.
+- `llama-vulkan` (`:8081`) is on-demand: run `bin/llama-vulkan-mode` first. It takes the `:8080` endpoint down
+  (8 GB fits only one model at a time) and restores it when you exit.
 - The `model` id is just a label — llama-server serves whatever GGUF it has loaded; `apiKey`
   is a required-but-ignored placeholder.
 - **`limit.context` is essential.** Agentic clients inject huge system prompts + tool schemas;
@@ -105,13 +105,13 @@ pointed at its port. For opencode, add to `~/.config/opencode/opencode.json`:
 ```
 setup.sh                 one-shot installer (deps|build|update|model|service|doctor)
 bin/llama-go             daily-driver launcher (backend + model + pinning)
-bin/llama-vulkan-mode    temp-swap to Vulkan on :8081, auto-restore ROCm service
+bin/llama-vulkan-mode    temp-swap to Vulkan on :8081, auto-restore the :8080 endpoint
 bin/llama-bench-shootout ROCm-vs-Vulkan benchmark
 bin/_common.sh           shared config, paths, GPU pinning, model catalog
 config/models.conf       model catalog with measured ngl recommendations
 systemd/llama.service.in service template (+ llama-proxy.socket/.service: on-demand start, idle stop)
 docs/                    BENCHMARKS.md, HARDWARE.md (incl. Fedora-upgrade troubleshooting)
-tests/                   test_binary_broken.sh (stale-binary detection)
+tests/                   test_binary_broken.sh, test_hip_idx.sh, test_health_issues.py, test_sysadmin_permissions.py
 ```
 
 Paths are overridable via `~/.config/fw16-llm/config` (`FW16_HOME`, `MODELS_DIR`, `GFX`). License: MIT.

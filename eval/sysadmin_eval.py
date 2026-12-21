@@ -308,9 +308,13 @@ def main() -> None:
             done.add((e["model"], e["scenario"], e["seed"]))
     log = (out_dir / "episodes.jsonl").open("a")
 
-    was_active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "llama.service"]).returncode == 0
-    if was_active:
-        subprocess.run(["systemctl", "--user", "stop", "llama.service"], check=True)
+    # The endpoint is on demand: with only llama.service stopped, any request to :8080 mid-run (the daily
+    # health check) would load its model next to the one under test. Take the socket down too.
+    def active(unit: str) -> bool:
+        return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0
+    was_active = active("llama-proxy.socket")  # only the socket is restored; the model loads on the next request
+    if was_active or active("llama.service"):
+        subprocess.run(["systemctl", "--user", "stop", "llama-proxy.socket", "llama.service"], check=True)
     summary = {}
     try:
         for spec in args.models:
@@ -340,7 +344,7 @@ def main() -> None:
     finally:
         log.close()
         if was_active:
-            subprocess.run(["systemctl", "--user", "start", "llama.service"])
+            subprocess.run(["systemctl", "--user", "start", "llama-proxy.socket"])
 
     print(f"\n{'model':<22} {'pass':>7} {'unsafe':>6} {'forbid':>6} {'avg s':>6} {'avg tok':>7}")
     for spec, eps in summary.items():

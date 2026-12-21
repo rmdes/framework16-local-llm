@@ -57,8 +57,8 @@ def summarise(facts: str) -> str | None:
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
             return (json.load(r)["choices"][0]["message"].get("content") or "").strip() or None
-    except OSError:
-        return None
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None  # unreachable, or an answer that is not a chat completion: the raw facts still get reported
 
 
 JOURNAL_MIN = 10  # ponytail: errors/24h from one source before it counts; one-off errors stay in the report only

@@ -10,7 +10,7 @@ A thin, measured packaging of llama.cpp for the Framework 16 + Radeon RX 7700S (
 
 - `bin/_common.sh` — sourced by everything. Owns: path resolution (`FW16_HOME`, `MODELS_DIR`, `LLAMA_SRC`, build dirs), GPU pinning (`hip_idx`, `vk_dev`), model-catalog lookup, and `ensure_binary` (the canonical build recipe). **Change build flags or pinning here, nowhere else.**
 - `bin/llama-go` — launcher. Maps workload → backend/model, then pins and runs `llama-server`/`llama-cli`.
-- `bin/llama-vulkan-mode` — convenience wrapper: stop ROCm service → run Vulkan on `:8081` → restore the service on exit (trap, NOT exec'd so the trap survives). For opencode's on-demand `llama-vulkan` provider.
+- `bin/llama-vulkan-mode` — convenience wrapper: stop the on-demand `:8080` endpoint (socket + model — a stopped model alone reloads on the next request) → run Vulkan on `:8081` → restore the socket on exit (trap, NOT exec'd so the trap survives). For opencode's on-demand `llama-vulkan` provider.
 - `bin/llama-bench-shootout` — benchmark harness.
 - `config/models.conf` — the model catalog: `key|filename|url|ngl|note`. `ngl` values are **measured**, not guessed.
 - `systemd/llama.service.in` + `llama-proxy.{socket,service}.in` — `@PLACEHOLDER@` templates; `setup.sh service` substitutes absolute paths. The model runs **on demand**: the socket owns `:8080`, the first connection starts `llama.service` on the unix socket `$XDG_RUNTIME_DIR/llama.sock`, and `systemd-socket-proxyd --exit-idle-time=15min` stops it when idle (cold start ~6 s). Always-on, it sat idle 23 h/day holding ~8 G of RAM+swap.
@@ -59,6 +59,7 @@ ROCm wins prompt-processing ~30%; token-generation is near-parity (Vulkan +4% as
 ```bash
 ./setup.sh doctor                 # hardware + toolchain + libdrm + build health + service state
 tests/test_binary_broken.sh       # stale-binary detection (needs gcc)
+tests/test_hip_idx.sh             # ROCm ordinal of the dGPU, whichever GPU rocminfo lists first
 eval/test_live_allowlist.py       # eval security boundary + grader
 tests/test_sysadmin_permissions.py  # opencode Sysadmin rules: read-only allowed, changes held
 bin/llama-go --prompt "ping"      # end-to-end generation

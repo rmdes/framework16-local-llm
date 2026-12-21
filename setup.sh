@@ -187,8 +187,10 @@ cmd_doctor(){
     elif binary_broken "$bin"; then echo "BROKEN (missing libs after upgrade) — rebuilt automatically on next llama-go, or: ./setup.sh build $b"
     else echo ok; fi
   done
-  echo -n "endpoint socket: "; systemctl --user is-active llama-proxy.socket 2>/dev/null || echo inactive
-  echo -n "model (on demand): "; systemctl --user is-active llama.service 2>/dev/null || echo inactive
+  # is-active prints the state itself and exits non-zero for anything but "active" — `|| echo inactive`
+  # printed a second line after "activating"/"failed".
+  echo -n "endpoint socket: "; systemctl --user is-active llama-proxy.socket 2>/dev/null || true
+  echo -n "model (on demand): "; systemctl --user is-active llama.service 2>/dev/null || true
 }
 
 case "${1:-all}" in

@@ -14,25 +14,33 @@ RESULTS="${RESULTS:-$FW16_HOME/bench-results}"; mkdir -p "$RESULTS"
 MODELS=("${@:-7b}")
 STAMP="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo run)"
 
-bench_one(){  # backend  model_path  ngl
-  local backend="$1" m="$2" ngl="$3" bdir; bdir="$(build_dir "$backend")"
-  ensure_binary "$backend" llama-bench >/dev/null 2>&1 || ensure_binary "$backend" llama-bench
+bench_one(){  # backend  model_path  ngl  stderr_log
+  local backend="$1" m="$2" ngl="$3" log="$4" bdir; bdir="$(build_dir "$backend")"
   if [ "$backend" = rocm ]; then
     HIP_VISIBLE_DEVICES="$(hip_idx)" ROCR_VISIBLE_DEVICES="$(hip_idx)" \
-      "$bdir/bin/llama-bench" -m "$m" -p "$PP" -n "$TG" -ngl "$ngl" -r "$REPS" -o md 2>/dev/null
+      "$bdir/bin/llama-bench" -m "$m" -p "$PP" -n "$TG" -ngl "$ngl" -r "$REPS" -o md 2>"$log"
   else
     "$bdir/bin/llama-bench" -m "$m" -p "$PP" -n "$TG" -ngl "$ngl" -r "$REPS" \
-      -dev "$(vk_dev "$bdir/bin/llama-bench")" -o md 2>/dev/null
+      -dev "$(vk_dev "$bdir/bin/llama-bench")" -o md 2>"$log"
   fi
 }
 
+failed=0
 for key in "${MODELS[@]}"; do
   m="$(model_path "$key")"; ngl="$(model_ngl "$key")"
   [ -f "$m" ] || { echo "skip $key — not downloaded ($m)"; continue; }
   for backend in rocm vulkan; do
     say "$key / $backend / ngl=$ngl / pp=$PP tg=$TG"
-    out="$RESULTS/${key}-${backend}-${STAMP}.md"
-    bench_one "$backend" "$m" "$ngl" | tee "$out" | grep -E '^\| '   # all table rows — any model family
+    out="$RESULTS/$(basename "$key" .gguf)-${backend}-${STAMP}.md"   # basename: a model can be a .gguf path
+    # Outside the `||` below, where errexit is off: a failed build must still stop the run.
+    ensure_binary "$backend" llama-bench >/dev/null 2>&1 || ensure_binary "$backend" llama-bench
+    # A failed llama-bench prints no table rows: under set -e + pipefail that used to end the whole
+    # script without a word (its stderr went to /dev/null). Say so, show why, go on to the next one.
+    bench_one "$backend" "$m" "$ngl" "$out.log" | tee "$out" | grep -E '^\| ' || {   # all table rows — any model family
+      failed=1; echo "FAILED: $key / $backend produced no results — last lines of $out.log:" >&2
+      tail -n 5 "$out.log" >&2 || true
+    }
   done
 done
 say "results saved under $RESULTS"
+exit "$failed"

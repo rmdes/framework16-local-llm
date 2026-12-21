@@ -33,3 +33,14 @@ assert set(s) == {"journal:hp"}, "resolved issues drop out"
 s, due = track(s, {}, day(11))
 assert s == {} and due == []
 print("ok: health issue tracking")
+
+# a model answer that is not a chat completion must not crash the run (state is written after it)
+import io  # noqa: E402
+import health_check  # noqa: E402
+
+for reply in (b"not json", b"{}", b'{"choices": []}', b'{"choices": [{"message": null}]}', b'{"error": "ctx"}'):
+    health_check.urllib.request.urlopen = lambda *a, _r=reply, **k: io.BytesIO(_r)
+    assert health_check.summarise("facts") is None, reply
+health_check.urllib.request.urlopen = lambda *a, **k: io.BytesIO(b'{"choices": [{"message": {"content": " STATUS: OK "}}]}')
+assert health_check.summarise("facts") == "STATUS: OK"
+print("ok: summarise survives malformed answers")
