@@ -149,7 +149,10 @@ def main() -> None:
                       f"{summary or headline}\n\n---\n\n{facts}\n")
     state_file = STATE / "open.json"
     old = json.loads(state_file.read_text()) if state_file.exists() else {}
-    state, due = track(old, find_issues(out, journal_sources()), today)
+    issues = find_issues(out, journal_sources())
+    if summary is None:  # the socket was "active" for 16 days while llama.service crash-looped (2026-12)
+        issues["llama"] = "local model did not answer — journalctl --user -u llama.service -n 20"
+    state, due = track(old, issues, today)
     state_file.write_text(json.dumps(state, indent=1))
     (STATE / "OPEN.md").write_text(open_md(state, today, report))
     if due:

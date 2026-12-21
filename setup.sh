@@ -83,12 +83,12 @@ cmd_service(){
   local unitdir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" u; mkdir -p "$unitdir"
   # On demand: llama-proxy.socket owns :PORT, the first connection starts llama.service on PORT+10000,
   # and the proxy exits after IDLE without a connection, which stops the model (StopWhenUnneeded).
-  local BACKPORT=$((PORT + 10000)) IDLE="${LLAMA_IDLE:-15min}"
+  local IDLE="${LLAMA_IDLE:-15min}"
   say "installing on-demand llama.service ($BACKEND, $MODEL, ctx=$CTX) behind :$PORT, idle stop after $IDLE"
   systemctl --user disable --now llama.service 2>/dev/null || true   # was always-on (WantedBy=default.target)
   for u in llama.service llama-proxy.socket llama-proxy.service; do
     sed -e "s|@LLAMAGO@|$REPO_DIR/bin/llama-go|g" -e "s|@BACKEND@|$BACKEND|g" -e "s|@MODEL@|$MODEL|g" \
-        -e "s|@CTX@|$CTX|g" -e "s|@PORT@|$PORT|g" -e "s|@BACKPORT@|$BACKPORT|g" -e "s|@IDLE@|$IDLE|g" \
+        -e "s|@CTX@|$CTX|g" -e "s|@PORT@|$PORT|g" -e "s|@IDLE@|$IDLE|g" \
         "$REPO_DIR/systemd/$u.in" > "$unitdir/$u"
   done
   systemctl --user daemon-reload
